@@ -8,7 +8,9 @@ Three stores, with different jobs.
 | API SQLite | Device verifiers, enrollment-code hashes, insight findings | Time series, container samples |
 | Collector SQLite | Deployment events observed from Coolify | Metrics |
 
-Neither SQLite file is a queue and neither is shared between the processes. The API learns about deployments by calling the collector.
+Neither SQLite file is a queue and neither is shared between the processes. The API learns about deployments by calling the collector. Each file is opened in WAL mode with a single writer connection and `synchronous=NORMAL`.
+
+A consistent copy of a live database is SQLite's online backup API, or the `VACUUM INTO` statement. Stopping the writer and then copying the database together with its `-wal` and `-shm` files is the other consistent option. Copying the main file alone, while the process is running, can omit commits that still sit in the WAL. Uninstall leaves the state directory in place unless a purge flag is set. That keeps the live files. It does not take a snapshot, and the project does not ship a backup command. `synchronous=NORMAL` can lose the last transactions if power fails before a checkpoint.
 
 ## Series the agent adds
 
@@ -16,7 +18,7 @@ Host series stay in node_exporter's names. The agent adds a bounded exporter, ro
 
 Container labels are the stable identity: Coolify UUID, type, project, and a display name. Types are application, service, database, infra, and unmanaged. `infra` means Coolify manages the container but did not set a resource type; in practice that is Coolify's own containers, and they must not be counted as applications. Container ID and image digest are not labels. A redeploy would otherwise break every chart.
 
-Counters are raw. Rates, increases, and quantiles are computed in PromQL at read time, so a counter reset from an agent restart or a new container is handled by `rate` rather than by the app subtracting two gauges and hoping.
+Counters are raw. Rates, increases, and quantiles are computed in PromQL at read time, so a counter reset from an agent restart or a new container is handled by `rate`. The client does not subtract two gauges.
 
 CPU is in cores. A value of 1.0 is one full core, not "100% of the machine". The host's CPU count is queried, not hard-coded, and the UI says so. Memory distinguishes the cgroup current total, a working set that subtracts inactive file cache, anonymous memory, the limit, and swap. A missing limit stays absent. The UI then compares against host RAM and says there is no limit, instead of inventing one. Network counters prefer the container's own `/proc/<pid>/net/dev` and fall back to the Docker stats API. Host-network containers do not get attributed traffic, because there is nowhere honest to put it.
 

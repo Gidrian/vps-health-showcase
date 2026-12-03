@@ -6,9 +6,9 @@ They are standalone. They do not connect to an agent, and they are not the imple
 
 | Example | Idea it illustrates | Case study |
 |---|---|---|
-| [single-use-code](single-use-code/) | A code stored as a hash and accepted once, including under concurrency | Enrollment |
-| [series-grid](series-grid/) | Laying irregular samples onto a fixed grid without filling gaps | Charts |
-| [hysteresis](hysteresis/) | Separate open and clear thresholds, a recovery streak, cooldown, and "no data is not recovery" | Insights |
+| [single-use-code](single-use-code/) | A code stored as a hash and accepted once, including under concurrency | [Secure device enrollment and revocation](../docs/engineering-case-study.md#2-secure-device-enrollment-and-revocation) |
+| [series-grid](series-grid/) | Laying irregular samples onto a fixed grid without filling gaps | [Reliable metric processing and health evaluation](../docs/engineering-case-study.md#3-reliable-metric-processing-and-health-evaluation) |
+| [hysteresis](hysteresis/) | Separate open and clear thresholds, a recovery streak, cooldown, and a failed reading that leaves the finding open | [Reliable metric processing and health evaluation](../docs/engineering-case-study.md#3-reliable-metric-processing-and-health-evaluation) |
 
 Run all three from this directory:
 
@@ -20,14 +20,6 @@ Each module is self-contained and uses only the standard library.
 
 See [COPYRIGHT](../COPYRIGHT).
 
-## Possible later libraries
+## What these examples are not
 
-These are not implemented here. They would be new programs, written separately, if they were built at all.
-
-- Time-series alignment that preserves missing samples as missing, with tests that a measured zero survives.
-- Histogram merging that fails a test if someone averages per-series percentiles.
-- Single-use redemption as a conditional database update, with a concurrent test.
-- Container identity from synthetic labels, so a replaced container keeps its history.
-- A monitoring rule loop where a failed query does not count as recovery.
-
-Those would be new code.
+The three programs above illustrate the grid, the recovery loop, and single-use redemption. The application implements those contracts, and also the histogram merge and the container identity rules. Those implementations are not in this repository.

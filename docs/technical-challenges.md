@@ -1,6 +1,6 @@
 # Technical challenges
 
-Shorter notes than the [case studies](engineering-case-study.md). Each item is a problem the code actually addresses.
+Shorter notes than the [case studies](engineering-case-study.md). Each item is a problem the implementation addresses, with the constraint that shaped the code.
 
 ## Gaps rendered as zeros
 
@@ -40,7 +40,7 @@ Shorter notes than the [case studies](engineering-case-study.md). Each item is a
 
 **Approach.** Split processes and users. GET-only Docker client. API bind restricted to Tailscale or loopback, with a kernel address filter in the unit. Device credentials on every data route. Prometheus must be loopback or the API will not start.
 
-**Trade-off.** Tailscale reachability and device authentication solve different problems, and it is easy to think the VPN did both. The threat notes in the private docs, and the security document in this showcase, separate them.
+**Trade-off.** Tailscale reachability and device authentication solve different problems. The [security document](security-and-reliability.md) separates them: every data request still needs a device credential.
 
 ## Probes that must not become an SSRF gadget
 
@@ -48,15 +48,15 @@ Shorter notes than the [case studies](engineering-case-study.md). Each item is a
 
 **Approach.** Targets exist only in the server config. The dialer resolves the name and connects to the addresses it just accepted, and it repeats that check for every address. Private, loopback, link-local, CGNAT, and documentation ranges are refused. Redirects are limited and must stay on the original host or an explicit extra list. Bodies are capped. Environment proxies are ignored. Timeouts are short.
 
-**Trade-off.** The agent cannot probe an internal admin port. That is the point. An operator who needs an internal check has to put it somewhere else. Redirect allowlists are a small footgun if filled in casually. The default is empty.
+**Trade-off.** The agent cannot probe an internal admin port. An operator who needs that check runs it somewhere else. Redirect allowlists are easy to widen by accident, and the default is empty.
 
-## Certificate pinning versus short-lived certificates
+## Public-key pinning versus a short-lived certificate
 
-**Problem.** A Tailscale-issued certificate renews often. Pinning that leaf would break the app every renewal. Not pinning, and trusting the public chain, would accept any certificate from that chain.
+**Problem.** A Tailscale-issued certificate renews often, and the key changes with it. Pinning each new key would break the app at every renewal. Trusting the public issuer instead would accept any certificate that issuer signs for the name.
 
-**Approach.** A long-lived self-signed certificate, IP SAN, TLS 1.3, and an SPKI pin compared by the operator at enrollment. System CAs are not consulted.
+**Approach.** The pin is the SHA-256 of the leaf's Subject Public Key Info, not a hash of the certificate and not a pin of a certificate authority. The certificate is self-signed, with the listen address as an IP SAN, a ten-year lifetime, and TLS 1.3. The operator compares the pin at enrollment. The client does not consult system CAs. Trusting an authority and pinning one public key are different checks: the first accepts that authority's certificates for the name, and the second accepts only this key.
 
-**Trade-off.** Key rotation is a manual re-enrollment. A stolen key is valid until someone notices and rotates it. There is no revocation protocol for the certificate other than replacing it and forcing new pins. Device credentials can still be revoked without touching the certificate.
+**Trade-off.** Replacing the key is a manual re-enrollment, because `init-tls` generates a new key. A certificate that reused the key would still match, and a stolen key stays valid until it is replaced. There is no revocation protocol for the certificate other than that replacement. Device credentials can still be revoked without touching the key.
 
 ## systemd hardening versus the checks the process must run
 
@@ -64,15 +64,15 @@ Shorter notes than the [case studies](engineering-case-study.md). Each item is a
 
 **Approach.** The API unit allows Unix, IPv4, IPv6, and netlink. The collector unit does not hide procfs, because it must read per-pid stat and netns counters, and the unit comment says why. Both units drop capabilities, protect the kernel settings, and set memory and CPU quotas. `systemd-analyze verify` passed on the development machine. The units were not started under systemd there. They were started on the VPS, which is how the missing netlink family was found.
 
-**Trade-off.** Hardening options can still break on a different systemd or a different cgroup layout. The project notes say to read the journal after the first start rather than treating verify as a runtime proof. That advice held: verify would not have caught the netlink failure, and the first real start did.
+**Trade-off.** Hardening options can still break on a different systemd or a different cgroup layout. The project notes say to read the journal after the first start, because `systemd-analyze verify` does not execute the process. The netlink failure is the case that showed the difference: verify passed on the development machine, and the first start on the VPS exited.
 
-## The monitor cannot see its own death
+## No alert when the host itself is down
 
-**Problem.** People expect the phone to buzz when the VPS disappears.
+**Problem.** An operator may expect the phone to notify them when the VPS disappears.
 
-**Approach.** Do not implement a push path that only works while the VPS is up. Say so in the operator documentation. Recommend an external check. Show "unreachable" when the phone tries and fails.
+**Approach.** There is no push path. A notifier that runs on the VPS cannot deliver the message that the VPS is down. The operator documentation says so and points at an external check. When the phone tries and cannot connect, the UI shows unreachable.
 
-**Trade-off.** Outages that happen while the app is closed are invisible to this system. That is the largest product limit in the repository.
+**Trade-off.** Outages that happen while the app is closed are invisible to this system. That is the largest product limit recorded for this version.
 
 ## Coolify's API was not quite its schema
 

@@ -1,6 +1,6 @@
 # Deployment overview
 
-This is how the software is meant to be installed. It is not a copy of a host, and it is not a tutorial that can be followed from this repository. The scripts, unit files, and binary are private.
+This is how the software is meant to be installed. It is not a copy of a host, and it is not a tutorial that can be followed from this repository. The installer, unit files, and binary are not published here.
 
 ## Shape
 
@@ -8,7 +8,7 @@ One statically linked Linux amd64 binary is built on a workstation (`CGO_ENABLED
 
 An installer creates two system users, a configuration directory, a TLS certificate if one is not already there, and two systemd units. It does not start the services until the config exists. A preflight script performs read-only checks before that: the operator is expected to run it and read it, not to pipe it into a shell from the network.
 
-Secrets are not in the YAML file. The TLS private key and the optional Coolify token are root-owned files passed into the units as systemd credentials. The example config in the private repo shows the keys an operator fills in: a display name, probe URLs, Prometheus job names, the uplink interface, and a listen address. The sample listen address that sits in that example is a real address from the author's tailnet and is not reproduced in this showcase.
+Secrets are not in the YAML file. The TLS private key and the optional Coolify token are root-owned files passed into the units as systemd credentials. The operator fills in a display name, probe URLs, Prometheus job names, the uplink interface, and a listen address. No live listen address is included here.
 
 Prometheus is changed by hand. The repository contains a diff for a scrape job and a pointer at the recording-rule file. The operator runs `promtool check config` and reloads. The agent does not rewrite Prometheus configuration.
 
@@ -21,7 +21,7 @@ Prometheus is changed by hand. The repository contains a diff for a scrape job a
 
 Both units restart on failure. The API's restart delay is what covers Tailscale coming up after boot. Both units set `NoNewPrivileges`, a strict filesystem, an empty capability set, and a system-call filter. Memory and CPU quotas are 96 MiB and 20% of one core for the collector, 128 MiB and 25% for the API. Those quotas are ceilings, not measurements.
 
-State directories hold the SQLite files. The TLS directory is intended to persist across reinstalls so phones keep their pin. Uninstall leaves config and state unless a purge flag is passed. An update is a new binary through the installer. Rollback is copying the retained previous binary back into place and restarting the units.
+State directories hold the SQLite files. Each database is opened in WAL mode. Uninstall leaves the directory in place unless a purge flag is passed. Leaving the files in place is not a snapshot. A consistent copy is SQLite's online backup API or `VACUUM INTO`, or a copy of the database together with its `-wal` and `-shm` files after the writer has stopped. Copying the main file alone, while the process is running, can omit commits that still sit in the WAL. The TLS directory is intended to persist across reinstalls so phones keep their pin. An update is a new binary through the installer. Rollback is copying the retained previous binary back into place and restarting the units.
 
 ## Phone
 
@@ -35,10 +35,10 @@ The release build enables shrinking. The debug build does not. The recorded APK 
 |---|---|
 | Unit files pass `systemd-analyze verify` | Development machine. Units not started there under systemd. |
 | Local stack: Prometheus 2.45.3, node_exporter 1.7.0, synthetic nginx timing, real local Docker | Development machine, 6 November 2026. |
-| Preflight, Prometheus reload, API bind and TLS behaviour, one enrolled phone | Author's VPS, same day, after a failed start caused by the address-family filter. |
+| Preflight, Prometheus reload, API bind and TLS behaviour, one enrolled phone | The VPS, same day, after the API unit exited because the address-family filter omitted netlink. |
 | One-day CPU, RSS, and TSDB growth | Not recorded. The notes leave a blank section and the commands to run. |
 
-Overhead figures that do exist are in the [case study on traffic and CPU](engineering-case-study.md). They are not repeated as a service-level objective.
+Overhead figures that do exist are in [Accurate network and resource monitoring](engineering-case-study.md#4-accurate-network-and-resource-monitoring). They are one session and one start-up observation, not a service-level objective.
 
 ## Operational limits
 
@@ -49,6 +49,6 @@ Overhead figures that do exist are in the [case study on traffic and CPU](engine
 - Request telemetry depends on the existing nginx timing pipeline. Turning an access log off removes that server from the charts.
 - Disk statistics describe the guest's virtual disk.
 
-## What this showcase omits on purpose
+## What this repository omits on purpose
 
-Hostnames, IP addresses, the contents of a live Prometheus configuration, firewall listings, the names of sites on the server, and the output of discovery commands. The private discovery checklist is how the author confirmed job names, cgroup paths, label shapes, and that a non-root user could read a container's network counters. Those answers influenced the code. The answers also identify the host, so they stay in the private repository.
+Hostnames, IP addresses, the contents of a live Prometheus configuration, firewall listings, site names, and the output of discovery commands. Job names, cgroup paths, label shapes, and non-root reads of a container's network counters were confirmed on the host before the collector relied on them. The answers identify the machine, so they are not included here.

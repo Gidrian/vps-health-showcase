@@ -1,8 +1,8 @@
 # Screenshots
 
-The images in this directory are re-encoded copies of frames the private test suite rendered with Roborazzi on 6 November 2026. They show the real Compose UI against JSON fixtures. The fixtures came from a development laptop's local stack: that machine's node_exporter and Docker, plus a synthetic nginx timing generator. They are not production captures, and they were not taken on a physical phone. The project notes say no emulator was available on that machine either.
+The images in this directory are re-encoded copies of frames rendered with Roborazzi on 6 November 2026. They show the Compose UI against JSON fixtures from a development laptop: that machine's node_exporter and Docker, plus a synthetic nginx timing generator. They are not production captures, and they were not taken on a physical phone. The project notes say no emulator was available on that machine either.
 
-The insight card uses a synthetic finding about a container named `shop-api`. That name is a test fixture.
+The insight card uses a finding about a container named `shop-api`. That name comes from the fixture.
 
 ## Included
 
@@ -15,11 +15,11 @@ The insight card uses a synthetic finding about a container named `shop-api`. Th
 | [phone/insights.png](phone/insights.png) | same | A warning with measurement, hypothesis, next step, and rule status |
 | [tablet/overview.png](tablet/overview.png) | 1680×2400, from an 840 dp layout | The overview plus the data-source list. Coolify is not configured. |
 
-The private suite also rendered unreachable, revoked, and loading states, and a 1.3× font scale. Those frames are not duplicated here. The phone layout in the wide file is a tablet width, not a desktop web app. There is no desktop web UI.
+The same render also produced unreachable, revoked, and loading states, and a 1.3× font scale. Those frames are not included here. The wide file is a tablet-width layout. There is no desktop web UI.
 
 ## Left out
 
-A container-list frame was rendered from the same fixture set and is not published. The fixture includes the name of a compose project that also appears in private notes about the author's server. Publishing the image would publish that name. The UI behaviour (search, filters, CPU as a fraction of one core, health text that is not colour-only) is described in the [system overview](../architecture/system-overview.md) without the names.
+A container-list frame was rendered from the same fixture set and is not published. The fixture includes a compose project name from the development machine, and publishing the image would publish that name. Search, filters, CPU as a fraction of one core, and health text that is not colour-only are described in the [system overview](../architecture/system-overview.md) without the names.
 
 No frame was cropped or relabelled. The files were re-encoded as PNG so they do not carry the original file's ancillary chunks. They had no text metadata when reviewed.
 

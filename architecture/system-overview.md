@@ -85,7 +85,7 @@ The code is ten characters from an unambiguous alphabet, shown with a separator,
 
 The secret returned to the phone is 256 bits of randomness. The server stores a hash of the device id and the secret and compares in constant time, including a dummy compare when the id does not exist. The phone keeps the credential in an AES-GCM ciphertext under a non-exportable Android Keystore key, in a directory excluded from backup. The manifest turns off cloud backup and device-to-device transfer. An optional biometric or device-credential prompt can gate opening the app. Removing a server in the UI deletes the local copy only. The operator still revokes the device on the host.
 
-Rotating the TLS certificate invalidates every pin. Phones have to enroll again. The install path keeps the certificate directory across reinstalls so a routine binary update does not force that.
+The pin compared at enrollment is the SHA-256 of the server public key (the certificate's Subject Public Key Info), not a hash of the certificate and not a trust anchor for a certificate authority. Replacing the key changes the pin, and phones have to enroll again. The install path keeps the certificate directory across reinstalls so a routine binary update does not generate a new key.
 
 ## Insights
 

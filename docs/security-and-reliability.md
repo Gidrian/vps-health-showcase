@@ -15,11 +15,15 @@ Nothing in this document is a penetration test. The evidence is the code's struc
 
 ## Transport
 
-The server certificate is self-signed, ECDSA P-256, with the listen IP as a subject alternative name. The client pins the SHA-256 of the leaf public key, checks the validity period, and lets the HTTP stack check the IP SAN. No system CA and no user CA is consulted. Both sides require TLS 1.3. The app's network security config disables cleartext. The client does not follow redirects.
+The server certificate is self-signed, ECDSA P-256, with the listen IP as a subject alternative name, and a ten-year lifetime. Enrollment records the SHA-256 of the leaf's Subject Public Key Info. That digest names the public key. It is not a hash of the certificate bytes, so a replacement certificate that reused the same key would still match. `init-tls` generates a new key, so replacing the certificate changes the pin.
 
-Enrollment shows the pin to the operator in the terminal and on the phone. Rotation of the key requires a new enrollment. The installer is written to keep the TLS directory across binary replacements so an ordinary upgrade does not rotate it.
+The client checks the leaf's validity period, lets the HTTP stack check the IP SAN, and compares the SPKI digest with the pin stored at enrollment. It does not consult the system CA store or a user CA store. A certificate that a public authority would accept is still rejected when the public key does not match. Both sides require TLS 1.3. The app's network security config disables cleartext. The client does not follow redirects.
 
-A Tailscale-managed certificate was considered in the project docs and rejected for this setup: it depends on MagicDNS and HTTPS, it renews often, and pinning it would break on renewal while not pinning it would trust a public issuer.
+Trusting a certificate authority would mean accepting any certificate that authority signs for the expected name. Pinning this one public key means rejecting every other key, including other certificates from the same authority.
+
+Enrollment shows the pin in the terminal and on the phone so the operator can compare them. Replacing the key requires a new enrollment. The installer keeps the TLS directory across binary replacements so an ordinary upgrade does not rotate it. There is no certificate-revocation protocol other than that replacement. Device credentials can still be revoked without touching the key.
+
+A Tailscale-managed certificate is the alternative written down for this setup, and it was not used. It depends on MagicDNS and HTTPS, and it renews on a short lifetime. Pinning each renewed key would break the app at every renewal. Leaving the pin off and trusting that public issuer would accept any certificate the issuer signs for the name.
 
 ## Device credentials
 
@@ -67,7 +71,7 @@ The project rule is that logs do not contain credentials, enrollment codes, or t
 
 On 6 November 2026, on a development machine, the project notes record:
 
-- `go vet` clean, and the Go tests passing with the race detector. The notes say 48 test functions across 12 packages. Counting `func Test` in those packages at the time of this write-up gives 53. This showcase did not re-run the suite. Treat 48 as the recorded run, not as a fresh result.
+- `go vet` clean, and the Go tests passing with the race detector. The notes say 48 test functions across 12 packages. Counting `func Test` in those packages at the time of this write-up gives 53. This documentation review did not re-run the agent suite. Treat 48 as the recorded run, not as a fresh result.
 - The areas named in that run include credential rejection on every endpoint, enrollment expiry and single use, a 16-goroutine redemption, rate limits and code burning, bind refusals, parameter allowlists, PromQL label injection, probe SSRF cases, cgroup parsing for "max" and for missing files, TCP state counts, top-N CPU with PID reuse, chart grids, percentile masking, the insight state machine, Coolify redaction, and exposition escaping.
 - `promtool test rules` on Prometheus 2.45.3, including the merged-quantile fixture, and `promtool check rules` on the recording rules.
 - An end-to-end pass against a local Prometheus, node_exporter, and the machine's own Docker: exporter series present, chart queries returning, TLS enrollment, reuse of a code rejected, missing credential rejected, plain HTTP on the TLS port rejected, real cgroup reads without root.
@@ -75,7 +79,7 @@ On 6 November 2026, on a development machine, the project notes record:
 - Android: debug APK assembled, 24 JVM and Robolectric tests passing, lint with zero errors. Tests cover the loader's single-flight and stale-response behaviour, pin mismatch before any HTTP request, JSON nulls, chart math, and enrollment URI parsing.
 - Screenshots rendered with Roborazzi at phone width, tablet width, and 1.3× font scale, including offline, unreachable, revoked, and loading. No emulator was available. The notes say a review of those frames found a broken header and a black section title, which were fixed.
 
-The same notes then record a first installation on the author's VPS: preflight ok aside from the expected ports already taken by the agent, Prometheus job up, recording rules loaded, API authentication and TLS checks as above, one phone enrolled. A startup crash from the address-family restriction was fixed the same day.
+The same notes then record a first installation on the VPS: preflight ok aside from the expected ports already taken by the agent, Prometheus job up, recording rules loaded, API authentication and TLS checks as above, one phone enrolled. The API unit failed its first start because the address-family restriction omitted netlink. That was corrected the same day. The notes do not describe downtime of the other workloads.
 
 ## What was not verified
 
@@ -83,9 +87,9 @@ The same notes then record a first installation on the author's VPS: preflight o
 - Hardware-backed Keystore encryption and the biometric prompt, on a real phone.
 - Touch scrubbing, system "remove animations", connectivity callbacks, and edge-to-edge insets.
 - A sustained one-day overhead and TSDB-growth measurement. The overhead document still contains an empty section for it, and an older sentence saying the agent had not been deployed. The later test notes contradict the "not deployed" sentence. They do not fill in the one-day numbers. Both facts are left standing.
-- Any formal security review by someone other than the author. None is claimed.
+- An independent security review. None is claimed.
 - The optional Docker socket proxy.
-- Changing how the host publishes other containers' ports. The private docs include an advisory about container-published ports bypassing the host firewall. That advisory names specific ports and is an operational note about a particular machine. It is intentionally not copied here. The monitor does not close those ports.
+- Changing how the host publishes other containers' ports. An operational note about container-published ports and the host firewall names specific ports on one machine and is not copied here. The monitor does not close those ports.
 
 ## Reliability limits that are properties of the design
 
@@ -98,4 +102,4 @@ The same notes then record a first installation on the author's VPS: preflight o
 
 ## Disclosure boundary
 
-This document does not include listen addresses, tailnet addresses, hostnames, customer or project names, token material, firewall snapshots, or the list of containers on the author's server. Those exist in private discovery notes and in one example config. They are not needed to explain the controls.
+This document does not include listen addresses, tailnet addresses, hostnames, customer or project names, token material, firewall snapshots, or a container inventory. Those details are not needed to explain the controls.

@@ -1,131 +1,159 @@
 # Architectural decisions
 
-The private repository does not keep a formal ADR log. Several choices are written down next to the code, with a reason: reuse Prometheus, skip cAdvisor, pin a self-signed certificate instead of a Tailscale certificate, keep Docker out of the API process. Those are treated below as documented decisions.
+Nine choices shape VPS Health. Some are written down next to the implementation, with the constraint that produced them: reuse the Prometheus that is already installed, read cgroup files instead of adding cAdvisor, keep the Docker socket out of the API process, pin a self-signed key instead of a Tailscale certificate, and skip an on-host alerting path that cannot fire when the host is down. Those are documented decisions.
 
-Other notes are retrospective. They describe what the implementation does and what else would have been reasonable. They are not a claim that every alternative was debated at the time.
+Other notes below are retrospective. They describe what the code does and which other designs would have been reasonable for the same constraints. They are not a record that every alternative was compared at the time.
 
-## Reuse the Prometheus that is already installed
+The setting for all of them is one small self-hosted machine that already runs Prometheus, Docker, and optionally Coolify, with a single operator and a phone on a tailnet. A choice that fits that machine is not a claim that the same choice is the right default for a fleet, a team with partial access, or a host that does not already have Prometheus.
 
-**Context.** The host already stores host and request series in Prometheus 2.45 and already scrapes node_exporter.
+## Reuse the Prometheus installation that is already there
 
-**Constraints.** A small VPS. A second time-series database would cost RAM and would split history across two query languages. The phone needs 30 days only if Prometheus actually has them.
+**Problem.** The phone needs history for host resources and for request rate and latency. That history already exists.
 
-**Approach.** The agent queries the existing Prometheus. It adds one scrape job for its own exporter. Optional recording rules compute a few ratios and the merged request quantiles. Retention is read from Prometheus, and the client marks ranges that start before the oldest sample.
+**Constraints.** The host is a small VPS. Prometheus 2.45 is already installed and already scrapes node_exporter and the nginx timing pipeline. A second time-series database would spend RAM and would split one machine's history across two query languages. A 30-day view is available only when Prometheus actually retains those samples.
 
-**Alternatives.** A embedded TSDB inside the agent. Remote write to a hosted Prometheus. Reading node_exporter's text endpoint directly and keeping a ring buffer on disk.
+**Approach.** This is a documented decision. The agent queries the existing Prometheus and adds one scrape job for its own exporter. Optional recording rules compute a few host ratios and the merged request quantiles. Retention is read from Prometheus flags at runtime, and the client marks a range that starts before the oldest sample.
 
-**Trade-offs.** The agent inherits Prometheus's retention, its lack of authentication, and its query cost. The API therefore refuses to start unless Prometheus is bound to loopback, and it checks that the port is not accepting connections on other local addresses. Operators who wanted a managed backend would have to run one themselves. The gain is one history, one query language, and no extra database process.
+Reusing the installed server is appropriate here because the operator already runs it, already understands its retention, and does not need a second query language for one host. The agent inherits that server's limits instead of inventing a smaller store beside it.
 
-**Outcome.** Chart and insight queries are PromQL against that server. A rule unit test runs in Prometheus 2.45.3 and checks the merged-quantile expression. This is documented project behaviour, not a benchmark against another database.
+**Alternatives.** An embedded TSDB inside the agent, remote write to a hosted Prometheus, or a ring buffer filled by reading node_exporter's text endpoint would each be a reasonable way to keep history. None of those is recorded as a comparison that was run. The implementation notes record a shorter list of things that were not added, for stated reasons: OpenTelemetry Collector, because nothing on the host emits OTLP; Grafana, because the phone is the UI; Loki, because logs are out of scope.
 
-## Read cgroup files instead of running cAdvisor
+**Trade-offs.** The agent inherits Prometheus's retention, its lack of authentication, and the cost of the queries the API runs. The API therefore refuses to start unless the Prometheus URL is a loopback address, and it probes the same port on other local addresses before it serves. An operator who wanted a managed backend would run that backend themselves. The gain on this host is one history and one query language, and no extra database process.
 
-**Context.** Per-container CPU, memory, I/O, restarts, and health were not in Prometheus. Coolify's own sentinel collects some container stats for Coolify's UI. Its storage format and push path are internal, and reading its settings through the API exposes a token unless the caller has a sensitive-read scope.
+**Validation.** Chart and insight queries are PromQL against that server. A rule test runs in Prometheus 2.45.3 and checks the merged-quantile expression. That test is a check of the expression, not a benchmark against another database.
 
-**Constraints.** The box is small. cAdvisor is a large process for this job. Depending on sentinel would couple the agent to an undocumented protocol and would still not land series in Prometheus.
+## Read cgroup files instead of adding another exporter
 
-**Approach.** A collector reads cgroup v2 (`cpu.stat`, `memory.current`, `memory.stat`, `memory.events`, `io.stat`, `pids.current`) and the container network namespace. Docker is used for the container list, inspect fields the agent actually stores, health, restart count, and the event stream. The Docker client issues GET only, and container ids placed in a path are checked as 64 hex digits. Environment, mounts, and the command line are not decoded.
+**Problem.** Per-container CPU, memory, I/O, restarts, and health were not in Prometheus. The phone cannot show container history without a source that lands in the existing server.
 
-**Alternatives.** cAdvisor. The full Docker SDK with a general-purpose client. Parsing `docker stats`.
+**Constraints.** The machine is small. Coolify's sentinel already collects some container stats for Coolify's own UI. Its storage format and push path are internal, and reading its settings through the API exposes a token unless the caller has a sensitive-read scope. Those series do not arrive in Prometheus.
 
-**Trade-offs.** The collector must understand cgroup layout, including `cpu.max` and `memory.max` values of `max` (no limit) and missing files (unknown, not zero). That is more code than enabling a known exporter, and it is specific to cgroup v2 under systemd's docker scope paths. The project tests the parser with fixture trees, including the "max means absent" case. The benefit is a few tens of megabytes instead of another heavy exporter, and a client that cannot call the Docker endpoints it does not contain.
+**Approach.** This is a documented decision. The implementation notes reject cAdvisor as too heavy for this box and reject a dependency on sentinel. The collector reads cgroup v2 (`cpu.stat`, `memory.current`, `memory.stat`, `memory.events`, `io.stat`, `pids.current`) and the container network namespace. Docker is used for the container list, the inspect fields the agent stores, health, restart count, and the event stream. The Docker client issues GET only, and a container id placed in a path is checked as 64 hex digits. Environment, mounts, and the command line are not decoded.
 
-**Outcome.** An end-to-end run on the development machine read real cgroup and netns counters without root and served them as Prometheus text. The same notes say unit coverage of the collector loop itself is thinner than coverage of the parser and the identity function. The loop was exercised by that end-to-end run, not by a unit test.
+Reading the cgroup files is appropriate because the kernel already maintains the counters, the collector can publish them on a loopback port Prometheus already knows how to scrape, and the host does not gain another long-running exporter. That fit is specific to cgroup v2 and to systemd's docker scope paths. It is not a general argument against cAdvisor on a larger host.
 
-## One static Go binary and two commands
+**Alternatives.** cAdvisor is the alternative the notes name and decline. Parsing `docker stats`, or adopting a general-purpose Docker client, would also have produced numbers. Those two are reasonable in retrospect. They are not written down as a trial that was run. The notes do record that the project does not use the official Docker SDK. The client in the tree is a short GET-only implementation.
 
-**Context.** The server should not gain a language runtime or a tree of packages. The same program has to run as a privileged collector and as a locked-down API.
+**Trade-offs.** The collector has to understand the cgroup layout, including `cpu.max` and `memory.max` values of `max` (no limit) and missing files (unknown, not zero). That is more code than enabling a known exporter, and it will not track a cgroup v1 host or a different scope layout without further work. A GET-only client limits the calls this program contains. It does not sandbox the socket. The daemon accepts whatever the collector process is later changed to send.
 
-**Constraints.** Build on a workstation, copy a binary, check a checksum. CGO off, so SQLite has to be pure Go.
+The measured size of this collector, on a development laptop after 24 minutes with ten containers, was about 20 MiB RSS. The notes' description of cAdvisor as too heavy is a sizing judgment for this machine. No cAdvisor process was measured beside it, so this document does not state a resource delta.
 
-**Approach.** `vps-health collector` and `vps-health api`, plus `init-tls`, `enroll`, `devices`, and `check-config`. Dependencies are a YAML parser, pure-Go SQLite, and a QR encoder. Prometheus text format is written by a short encoder in the repo. The Docker and Coolify clients are likewise local.
+**Validation.** Parser tests use fixture trees, including the case where `max` means no limit and a missing file stays absent. An end-to-end run on the development machine read real cgroup and network-namespace counters without root and served them as Prometheus text. The same notes say unit coverage of the collector loop is thinner than coverage of the parser and the identity function. The loop was exercised by that end-to-end run, not by a unit test.
 
-**Alternatives.** A Python agent. A shell pipeline of `curl` and `jq`. The official Prometheus and Docker client libraries.
+## One static Go binary, two process responsibilities
 
-**Trade-offs.** Hand-rolled clients miss features and can drift from upstream. They also cannot grow a method the author did not write, which is the property the security model wants. The project notes contrast the measured RSS with a rough expectation for a Python process. That comparison is an estimate in the notes, not a side-by-side run. The measured side is the Go processes on the development laptop: about 20 MiB and 19 MiB RSS.
+**Problem.** The server component has to run as a privileged collector and as a locked-down API, and the host should not gain a language runtime or a package tree in order to do that.
 
-**Outcome.** The install path copies one Linux amd64 binary. The first VPS install was built on the VPS with CGO disabled, from the same tree, after the workstation build path had already been used in development.
+**Constraints.** The intended install is a binary built on a workstation, copied to the server, and checked with a checksum. CGO is off, so the SQLite driver has to be pure Go. The recorded VPS install was compiled on the server with the same settings, because a toolchain had been placed there for that attempt. Both paths produce one Linux amd64 binary.
 
-## Split the API from the collector
+**Approach.** This is a documented decision. `vps-health collector` and `vps-health api` are two commands of one program, together with `init-tls`, `enroll`, `devices`, and `check-config`. The dependencies written down next to that choice are a YAML parser, pure-Go SQLite, and a QR encoder. Prometheus text format is written by a short encoder in the tree. The Docker and Coolify clients are local as well.
 
-**Context.** Something has to hold the Docker socket, and something has to be reachable from the phone.
+One binary fits this environment because there is one host to update, rollback is a copy of the previous binary, and the two responsibilities still run as different users under systemd. The split of responsibility is in the unit files and the command, not in a second language or a second repository of packages.
 
-**Constraints.** A bug, a path injection, or a future endpoint should not turn phone reachability into root. Tailscale gets the phone onto a private network, but every device on that network can open a TCP connection.
+**Alternatives.** The notes estimate that a Python interpreter would sit at roughly 30–40 MiB per process before doing work. That figure is an estimate, not a side-by-side run. A shell pipeline of `curl` and `jq` is a reasonable retrospective alternative for a few counters and a poor fit for TLS, SQLite, and a long-running collector. The official Prometheus and Docker client libraries are the libraries the implementation explicitly does not use. The reason recorded for the Docker client is the small GET-only surface, not a measured performance difference.
 
-**Approach.** Two systemd services, two users, socket communication for the two reads the API needs. The API's address-family and IP allowlists are in the unit. The process also checks the listen address and Prometheus's exposure before it serves.
+**Trade-offs.** Hand-rolled clients miss features and can drift from upstream. They also cannot call a method that was never written, which is the property the Docker client is there to keep. The measured side, on the development laptop, is the Go processes: about 20 MiB RSS for the collector and 19 MiB for the API. Those are one session. They are not a comparison with another language on the same workload, and they are not a capacity plan.
 
-**Alternatives.** One process with the socket, bound to Tailscale, relying on device auth. A socket-proxy container in front of Docker as the only isolation. Mutual TLS between more services.
+**Validation.** The install path is one Linux amd64 binary. Development used the workstation build. The first VPS install was built on the VPS with CGO disabled, from the same tree.
 
-**Trade-offs.** Two failure domains. The API can be up while Docker metrics are missing, which the UI already has to represent. A socket proxy is documented as an optional extra, not as a requirement, because the collector's client is already GET-only. The split does not protect against a kernel bug or a mistake that puts the API user in the docker group. The unit file is the thing a reviewer checks for that.
+## Separate the network-facing API from the collector
 
-**Outcome.** The API unit and the collector unit declare different users and different capabilities. Tests cover rejected binds. On the recorded VPS install, the API listened on the tailnet address only, refused unauthenticated calls, and was not reachable on the public address. Those checks are in the project test notes. The address itself is not repeated here.
+**Problem.** Something has to hold the Docker socket, and something has to be reachable from the phone. Docker's socket can start containers and mount the host. The phone is on a tailnet where every member can open a TCP connection.
 
-## Pin a self-signed certificate
+**Constraints.** A bug, a path injection, or a later endpoint should not put that socket in the process the phone can reach. Tailscale provides the network path. It does not authenticate the device.
 
-**Context.** The phone must know it is talking to this agent, not to another device on the tailnet that obtained a name.
+**Approach.** This is a documented decision. Two systemd services run the same binary as different users. The collector user is in the `docker` group. The API user is not. The API reads inventory and deployments from a Unix socket. Its unit denies addresses and then allows loopback and the Tailscale prefixes, and the process checks the listen address and Prometheus's exposure before it serves.
 
-**Constraints.** A Tailscale HTTPS certificate needs MagicDNS and HTTPS enabled, and it renews on a short lifetime. Pinning the leaf of a public CA would trust every certificate that CA issues. Operating a private CA for one phone is more machinery than the threat needs.
+The split matches a single self-hosted host because the privilege boundary is two unit files an operator can read, not a service mesh. It is the right amount of separation when one person installs both units and can see if `SupplementaryGroups=docker` was copied onto the API.
 
-**Approach.** `init-tls` writes an ECDSA P-256 key and a self-signed certificate with a long lifetime and the listen address as an IP SAN. Enrollment prints the SPKI SHA-256 pin next to the code and inside the QR. The client checks the leaf's dates, the IP SAN through the normal hostname verifier, and the pin. System and user CAs are not consulted. The server and the client both require TLS 1.3. Cleartext is disabled in the app's network security config. Redirects are not followed.
+**Alternatives.** One process with the socket, bound to Tailscale and protected only by device authentication, is the arrangement the split exists to avoid. The implementation notes describe an optional socket-proxy container as a further hop in front of Docker. That proxy is not required, and it was not part of the recorded install. Mutual TLS among more services would be reasonable on a larger deployment. It is not recorded as a design that was tried here.
 
-**Alternatives.** Tailscale certificates, pinned or not. A public name and Let's Encrypt, with the API on a public interface. A VPN without application-level authentication.
+**Trade-offs.** Two processes mean two logs and a failure mode the UI has to show: the API up, Docker metrics missing. The split does not survive a unit file that puts the API user in the docker group, and it does not protect against a kernel bug. A GET-only client does not make the socket safe. The collector process can open it, and a later change that adds a write call is not stopped by the kernel. Inspect decoding drops environment, mounts, and the command. That is a property of this decoder.
 
-**Trade-offs.** Certificate rotation means re-enrolling every phone. Ten years is a long lifetime for a key that lives on the VPS. The project prefers that operational cost to a 90-day renewal that would break pins or, if pins were dropped, would trust a much larger set of keys. The pin is only as good as the operator's comparison at enroll time. The CLI prints it for that comparison. It does not skip it.
+**Validation.** The two units declare different users and different capabilities. Tests cover rejected binds. On the recorded VPS install the API listened on the tailnet address, refused unauthenticated calls, and was not reachable on the public address. The address itself is not repeated here. Those checks are in the project test notes.
 
-**Outcome.** Client tests against a local TLS server accept the matching pin and refuse a different pin before sending a request. The recorded VPS install refused TLS 1.2 and refused plain HTTP on the TLS port.
+## Pin the server public key
+
+**Problem.** The phone has to know it is talking to this agent. Another device on the tailnet that answers on the same port, or a certificate signed by a public authority for a name the phone did not intend, should not be accepted.
+
+**Constraints.** A Tailscale HTTPS certificate needs MagicDNS and HTTPS enabled, and it renews on a short lifetime. Operating a private CA for one phone is more machinery than this threat needs. The operator can compare a pin once, at enrollment, because there is one operator and a small number of phones.
+
+**Approach.** This is a documented decision. `init-tls` writes an ECDSA P-256 key and a self-signed certificate with a ten-year lifetime and the listen address as an IP SAN. Enrollment prints the pin beside the code and inside the QR. The pin is the SHA-256 of the leaf certificate's Subject Public Key Info, not a hash of the certificate bytes.
+
+The client checks the leaf's validity period, lets the HTTP stack check the IP SAN, and compares the SPKI digest with the pin stored at enrollment. It does not consult the system CA store or a user CA store. Both sides require TLS 1.3. The app's network security config disables cleartext, and the client does not follow redirects.
+
+Trusting a certificate authority would mean accepting any certificate that authority signs for the expected name, subject to path building. Pinning this public key means rejecting every other key, including other certificates from the same authority. A replacement certificate that reused the same key would still match the pin. `init-tls` generates a new key, so replacing the certificate changes the pin.
+
+**Alternatives.** The implementation notes consider `tailscale cert` and do not use it. Pinning each renewed Tailscale key would break the app at every renewal. Leaving the pin off and trusting that public issuer would accept any certificate the issuer signs for the name. A public name and a public certificate authority, with the API on a public interface, would be a reasonable alternative in retrospect. It is not recorded as a trial, and it would publish the API in exchange for a CA the phone already trusts. The notes do reject treating the VPN as login: every data request still needs a device credential.
+
+**Trade-offs.** Key rotation is a re-enrollment of every phone. Ten years is a long lifetime for a key that lives on the VPS. The project prefers that operational cost to a short renewal that would either break pins or, if the pin were dropped, trust a much larger set of keys. The pin is only as strong as the comparison the operator makes at enroll time. The CLI prints the pin for that comparison. There is no certificate-revocation protocol other than replacing the key and enrolling again. Device credentials can still be revoked without touching the certificate.
+
+**Validation.** Client tests against a local TLS server accept the matching pin and refuse a different pin before sending a request. The recorded VPS install refused TLS 1.2 and refused plain HTTP on the TLS port.
 
 ## SQLite for rows that are not series
 
-**Context.** Devices, findings, and deployment events are updated in place and queried by identity. They are a poor fit for Prometheus labels.
+**Problem.** Devices, findings, and deployment events are updated in place and queried by identity. They are a poor fit for Prometheus labels, and they must survive a process restart.
 
-**Constraints.** No extra database server. The files must survive restart. Writes are single-writer and small.
+**Constraints.** No extra database server. Writes are single-writer and small. CGO is off, so the driver is pure Go. There is one API process and one collector process, not a set of replicas.
 
-**Approach.** Each process owns a SQLite file under its state directory, mode 0700, via a pure-Go driver. Enrollment uses a conditional update inside a transaction. Findings have indexes for the open set and for resolved retention.
+**Approach.** This is a documented decision, stated briefly: these rows are not time series, and they are bounded. Each process opens its own SQLite file under its state directory, mode 0600. The open flags set WAL mode, a busy timeout, foreign keys, `synchronous=NORMAL`, and a single connection. Enrollment consumes a code with a conditional update inside a transaction. Findings are indexed for the open set and for resolved retention. The schema in this version is applied with `CREATE TABLE IF NOT EXISTS`.
 
-**Alternatives.** A JSON file rewritten on each change. Bolt or another embedded key-value store. Tables inside Prometheus as annotations.
+SQLite fits this host because the data is a few kinds of row, one writer, and no need for a second server process beside Prometheus. It would be the wrong store if the API were replicated.
 
-**Trade-offs.** SQLite concurrency is limited, which matches the one-writer design and would be the wrong tool if many API replicas existed. There are no replicas. Backup is "copy the state directory", and the uninstall path can keep it. The schema is migrated only by `CREATE TABLE IF NOT EXISTS` in this version. That is acceptable while there is one operator and no shipped migration of live data. It will not do for a later incompatible change. No such change is claimed here.
+**Alternatives.** A JSON file rewritten on each change, an embedded key-value store, or Prometheus annotations would be reasonable in retrospect. They are not recorded as options that were tried. The property the notes do record is the split: series stay in Prometheus, and these rows stay in SQLite.
 
-**Outcome.** Auth tests cover expiry, single use, and a 16-goroutine redemption that yields one winner. Insight tests cover hysteresis, the recovery streak, relapse, cooldown, escalation, and the rule that a query error does not count as recovery.
+**Trade-offs.** WAL mode changes how a copy has to be taken. Committed data can sit in the `-wal` file until a checkpoint. Copying the main database file while the process is running can omit those commits or produce a file SQLite will not open cleanly. A consistent snapshot is SQLite's online backup API, or the `VACUUM INTO` statement, which writes a quiescent copy. Stopping the writer and then copying the database together with its `-wal` and `-shm` files is the other consistent option. The project does not ship a backup command.
+
+Uninstall leaves the state directory in place unless a purge flag is passed. That keeps the live files. It is not a point-in-time copy. `synchronous=NORMAL` can lose the last transactions on a power loss. That matches a monitor whose series of record are in Prometheus, and it is a weaker durability setting than `FULL`.
+
+`CREATE TABLE IF NOT EXISTS` is enough while one operator has not shipped an incompatible change to live data. It will not migrate an existing table when a later version needs a different shape. No such migration is claimed here.
+
+**Validation.** Auth tests cover expiry, single use, and a 16-goroutine redemption that yields one winner. Insight tests cover hysteresis, the recovery streak, relapse, cooldown, escalation, and the rule that a query error does not count as recovery.
 
 ## Draw charts in Compose
 
-**Context.** The client needs gaps, stacked series, threshold lines, deployment markers, and a scrubbable point. It also needs line style that does not depend on colour alone.
+**Problem.** The client has to show gaps, stacked series, threshold lines, deployment markers, and a point the operator can scrub. Two series also have to remain distinguishable when colour is hard to see.
 
-**Constraints.** A phone UI, including large text and a reduced-motion setting. No desire to adopt a chart library whose default is to interpolate or to fill gaps with zero.
+**Constraints.** The UI is a phone, including large text and a reduced-motion setting. A chart that interpolates across a missing sample, or that draws a gap as zero, would contradict the API contract.
 
-**Approach.** A canvas chart with an explicit nullable series. Stacking is a pure function tested on the JVM. Legend swatches repeat the dash and the marker.
+**Approach.** This is a documented decision. Charts are a Compose canvas with an explicit nullable series. The implementation notes prefer that to a chart library because the gap behaviour stays under the app's control, and because dash pattern and marker shape carry the series identity as well as colour. Stacking is a pure function tested on the JVM. Legend swatches repeat the dash and the marker.
 
-**Alternatives.** A Compose chart library. A WebView around a JavaScript chart. Server-rendered images.
+A custom canvas is appropriate for this app because the unusual requirement is the null, not a large catalogue of chart types. The request screen still has a table of numbers beside the chart.
 
-**Trade-offs.** Accessibility of a canvas is weaker than text. The chart sets a content description from the latest non-null point, which is a summary, not a data table. The request screen still has a table of numbers beside the chart. Custom drawing is more code to maintain and is easier to get exactly right about nulls. Screenshot tests rendered the real composables, which is how a broken header was found and fixed during development. Those tests do not replace a pass on a physical phone. The project says so.
+**Alternatives.** A Compose chart library is the alternative the notes set aside, for gap handling. A WebView around a JavaScript chart, or images rendered on the server, would also have drawn lines. Those two are reasonable in retrospect and are not recorded as prototypes.
 
-**Outcome.** JVM tests cover gap and stack math, and formatting that must not turn null into zero. The frames in this showcase are from that render path.
+**Trade-offs.** A canvas is harder to read with a screen reader than a table. The chart's content description is the latest non-null point, which is a summary. Custom drawing is more code to keep, and every new series has to keep the null. Screenshot tests rendered the real composables, which is how a broken header was found and fixed during development. Those tests do not replace a pass on a physical phone.
 
-## No on-box alerting
+**Validation.** JVM tests cover gap and stack math, and formatting that must not turn null into zero. The frames in this repository are from that render path.
 
-**Context.** It is tempting to add push notifications from the same agent.
+## Do not alert from the host that is being watched
 
-**Constraints.** If the VPS, its network, or Tailscale is down, the agent is down with it. A notification path that starts on the VPS cannot deliver the one alert that matters most.
+**Problem.** It is natural to want the phone to buzz when the VPS is in trouble, and to implement that buzz in the same agent.
 
-**Approach.** Do not build that path. Document the limit in the operator-facing README. Insights exist for when a person opens the app. An external uptime check, any hosted HTTP probe against a public site, is the recommended complement. It is not implemented here.
+**Constraints.** If the VPS, its network, or Tailscale is down, the agent is down with it. A notification path that starts on the VPS cannot deliver the message that the VPS has disappeared. The phone polls only while a screen is open.
 
-**Alternatives.** Alertmanager on the same host. A phone push from the API. A second agent outside the VPS.
+**Approach.** This is a documented decision. Alertmanager is in the list of components that were not added, because an alerting path on this host cannot run while the host is down. The app has no notification permission and no background work in this version. Insights are evaluated when the API is up, and the operator sees them by opening the app. An external uptime check, any hosted HTTP probe against a public site, is the complement the operator documentation points at. It is not implemented here.
 
-**Trade-offs.** The product will not wake the operator. That is a real gap for incident response. Closing it inside this repository would have pretended the gap was smaller than it is. The client data model can enroll another server later. That does not create an external watchdog.
+That limit is appropriate to state plainly for a single self-hosted machine. Building the push path inside this agent would not have created an observer outside the failure domain.
 
-**Outcome.** The app has no notification permission and no background work in this version. The test notes repeat the limit.
+**Alternatives.** Alertmanager on the same host is the alternative the notes decline. A push from the API to the phone has the same failure domain. A second watcher outside the VPS would close the gap. The client can enroll another server later. That data model does not create the watcher.
 
-## Monitoring only, including toward Coolify
+**Trade-offs.** The product will not wake the operator. Outages that happen while the app is closed are invisible here. That is a real gap for incident response. Closing it would be a different system, with a network position the agent does not have.
 
-**Context.** Coolify can deploy. A token with deploy or write scope would make the agent a second control plane.
+**Validation.** The app in this version has no notification permission and no background work. The test notes repeat the limit. Nothing in the recorded install demonstrates an alert delivered while the host was down, because that path was not built.
 
-**Constraints.** The operator still wants application names, status, and recent deployments next to the charts.
+## Read Coolify, and do not operate it
 
-**Approach.** The documented token permission is read, not sensitive-read, write, deploy, or root. The client decodes whitelisted fields. FQDNs are reduced to scheme and host. Redirects are not followed, so a token cannot be bounced to another host. Commit values are kept only when they look like a short hex prefix. Failures back off, and a Coolify outage does not stop the rest of the collector.
+**Problem.** Coolify already knows application names, status, and deployments. The charts are more useful with those names, and a restart finding is more useful if a deployment in the same window is visible. A token that can deploy would make the agent a second control plane.
 
-**Alternatives.** Scrape Coolify's database. Use the sentinel token. Skip Coolify entirely and show Docker names only.
+**Constraints.** The operator still wants names and recent deployments next to the charts. The integration has to tolerate Coolify being down, unconfigured, or on a slightly different response shape. Container metrics have to continue in all of those cases.
 
-**Trade-offs.** The integration is version-sensitive. It was checked against Coolify 4.6.0's API, including a deployments response shape that did not match that version's OpenAPI schema. The client accepts the shape that the server actually returned. A later Coolify can break the mapping. The identity fallbacks exist because the live labels were already not the happy path. Deep links stop at the dashboard root.
+**Approach.** This is a documented decision. The token permission written down for the integration is read, not sensitive-read, write, deploy, or root. The client decodes a fixed set of fields. FQDNs are reduced to scheme and host. Redirects are not followed, so a bearer token is not sent to another host. Commit values are kept only when they look like a short hex prefix. Failures back off. The collector continues if Coolify does not answer.
 
-**Outcome.** Coolify tests cover redaction, authentication failure, and unavailability. The recorded install used a read-only token and linked containers. Counts from that host are omitted here.
+A read-only client is the right scope for a monitor on a machine Coolify already administers. The agent does not need to deploy in order to show that a deploy happened.
+
+**Alternatives.** Skipping Coolify and showing Docker names only would have avoided the version dependency. The notes instead use the documented HTTP API, checked against Coolify 4.6.0. Depending on sentinel for these names was declined for the same reasons as the metrics decision: an internal protocol, and a sensitive token to read its settings. Scraping Coolify's database is a reasonable retrospective alternative and is not what was built. It would have coupled the agent to a schema and to credentials that can read more than names and deployments.
+
+**Trade-offs.** The integration is version-sensitive. It was checked against Coolify 4.6.0, including a deployments response that was an object with a count and a list where that version's OpenAPI schema described a bare list. The client accepts the shape the server returned. A later Coolify can break the mapping. Identity fallbacks exist because the labels on the host were already not the simplest reading of the documentation. Deep links in this version open the dashboard root.
+
+**Validation.** Coolify tests cover redaction, authentication failure, and unavailability. The recorded install used a read-only token and linked containers to applications. Counts from that host are not included here.

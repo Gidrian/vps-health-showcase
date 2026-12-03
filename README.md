@@ -7,9 +7,11 @@
 
 # VPS Health
 
-A lightweight infrastructure monitoring system. A Go agent on the Linux host collects server, container, and request data. A native Android application is the dashboard.
+VPS Health is a lightweight infrastructure monitoring system that combines a Go agent on a Linux host with a native Android application. It shows server resources, Docker workloads, network activity, and application request timing through the Prometheus installation that is already on the machine. Host series come from node_exporter. Request counters and histograms come from the existing nginx timing pipeline. Container series are what the agent adds.
 
-It is built for a self-hosted machine that already runs Prometheus, Docker, and, optionally, Coolify. The phone shows whether that machine is healthy. It does not restart containers, deploy releases, or change configuration.
+The system is built for a self-hosted host that already runs Prometheus and Docker, and that may also run Coolify. The emphasis is on a small agent, device access that does not treat VPN membership as a login, and charts and findings that keep a missing sample distinct from a measured zero. The phone reports whether that machine is healthy. It does not restart containers, deploy releases, or change configuration.
+
+The agent is one static binary with two processes and two users. The network-facing API is what the phone reaches. The collector reads cgroup files and is the process that may open the Docker socket. The Android client enrolls once, records the SHA-256 of the server's public key, and polls while a screen is open.
 
 <p>
   <img alt="Go" src="https://img.shields.io/badge/Go-0D1117?style=flat-square">
@@ -18,8 +20,6 @@ It is built for a self-hosted machine that already runs Prometheus, Docker, and,
   <img alt="Prometheus" src="https://img.shields.io/badge/Prometheus-0D1117?style=flat-square">
   <img alt="Linux" src="https://img.shields.io/badge/Linux-0D1117?style=flat-square">
 </p>
-
-The agent is one static binary with two processes. The API is what the phone reaches. The collector reads cgroup files and talks to Docker. Prometheus keeps the history. The Android client enrolls once, pins the server certificate, and polls while a screen is open.
 
 ## Features
 
@@ -32,14 +32,14 @@ The agent is one static binary with two processes. The API is what the phone rea
 - Health findings with a measurement, a threshold, and a next step
 - Container history that survives a redeploy
 - Restart findings that account for deployments in the same window
-- Single-use device enrollment, certificate pinning, and revocation
+- Single-use device enrollment, public-key pinning, and revocation
 - Native Android dashboard in Kotlin and Jetpack Compose
 
-There is no control API. There are no background push alerts and no automatic remediation.
+The API has no control routes. This version has no background push alerts and no automatic remediation.
 
 ## Application preview
 
-Development fixtures, rendered from the Compose UI with Roborazzi. Not captured on a physical phone, and not from a production server. Request timing in these frames comes from a local synthetic generator.
+The frames in this section, and the ones further down, were rendered from the Compose UI with Roborazzi on 6 November 2026. They use development fixtures: a local node_exporter, local Docker, and a synthetic nginx timing generator. They were not captured on a physical phone or from a production server.
 
 <p>
   <a href="screenshots/phone/overview.png"><img src="screenshots/phone/overview.png" alt="Phone overview with a health verdict and current CPU, memory, disk, and uplink cards." width="220"></a>
@@ -49,7 +49,7 @@ Development fixtures, rendered from the Compose UI with Roborazzi. Not captured 
   <a href="screenshots/phone/requests.png"><img src="screenshots/phone/requests.png" alt="Request latency chart. Percentile lines start only after enough requests, and the earlier range stays empty." width="220"></a>
 </p>
 
-Overview, CPU, and request latency. Open an image for the full frame.
+The overview shows the health verdict beside the current CPU, memory, disk, and uplink. The CPU screen shows per-core bars and leaves the history chart empty until samples exist. The request screen draws latency estimates only after the window contains enough requests, so the earlier part of the range stays empty. Open an image for the full frame.
 
 ## Technology stack
 
@@ -98,7 +98,7 @@ flowchart LR
   coolify["Coolify, read only"] --> col
 ```
 
-The phone sends a time range, a container key the collector already published, or an nginx server name that already exists in Prometheus. It does not send PromQL. A GET-only Docker client limits the calls this program makes. It does not sandbox the socket. The collector user is in the Docker group.
+The phone sends a time range, a container key the collector already published, or an nginx server name that already exists in Prometheus. It does not send PromQL. A GET-only Docker client limits the calls this program contains. It does not sandbox the socket. The collector user is in the Docker group, and the daemon will accept a later write call if one is added.
 
 Enrollment, the finding state machine, and the install shape are in [diagrams](architecture/diagrams.md). Series and identities are in [data architecture](architecture/data-architecture.md).
 
@@ -106,33 +106,31 @@ Enrollment, the finding state machine, and the install shape are in [diagrams](a
 
 ### Privilege separation
 
-The API and the collector are different users. The API has no Docker socket. The collector exposes two reads over a Unix socket: inventory and deployments. Its Docker client has no write call. The API also refuses to listen on a wildcard, public, or LAN address, and it refuses to start if Prometheus accepts connections beyond loopback.
+The API and the collector are different users. The API has no Docker socket. The collector exposes two reads over a Unix socket: inventory and deployments. Its Docker client has no write call. The API refuses to listen on a wildcard, public, or LAN address, and it refuses to start if Prometheus accepts connections beyond loopback.
 
-Docker group membership is not a read-only kernel policy. The daemon will accept whatever that process sends. A later change that adds a POST is not blocked by cgroup or by the GET methods that exist today. Inspect decoding drops environment, mounts, and the command. That is a property of this decoder.
+Docker group membership is not a kernel policy that rejects write calls. Inspect decoding drops environment, mounts, and the command, which is a property of this decoder.
 
-[Privilege case study](docs/engineering-case-study.md#1-a-monitor-that-cannot-become-a-remote-shell)
+[Privilege separation and secure monitoring](docs/engineering-case-study.md#1-privilege-separation-and-secure-monitoring)
 
 ### Secure device enrollment
 
-The operator creates a code on the host. The server stores a hash, and a conditional update consumes the code once. A second redemption, including a concurrent one, changes no row. The phone receives a random device secret a single time. The server stores a hash of that secret. The client trusts one public key, checks the certificate pin, and does not use the system CA store. The secret is encrypted with an Android Keystore key and excluded from backup.
+The operator creates a code on the host. The server stores a hash, and a conditional update consumes the code once. A second redemption, including a concurrent one, changes no row. The phone receives a random device secret a single time. The server stores a hash of that secret. The client checks the leaf certificate's dates and IP SAN, compares the SHA-256 of its public key with the pin from enrollment, and does not consult the system CA store. The secret is encrypted with an Android Keystore key and excluded from backup.
 
-Revocation is a timestamp on the device. The next request is rejected. Removing the server in the app deletes only the local copy. Rotating the TLS key requires enrolling again.
+Revocation is a timestamp on the device. The next request is rejected. Removing the server in the app deletes only the local copy. Replacing the TLS key requires enrolling again.
 
-[Enrollment case study](docs/engineering-case-study.md#2-enrollment-for-a-phone-that-will-be-lost) · [Single-use code](examples/single-use-code/)
+[Secure device enrollment and revocation](docs/engineering-case-study.md#2-secure-device-enrollment-and-revocation) · [Single-use code](examples/single-use-code/)
 
 ### Metric processing and data integrity
 
-Range queries are placed on a fixed grid. A timestamp with no sample becomes null. The chart breaks the line. A measured zero stays zero, so idle and unknown are different. Histogram percentiles are computed from merged buckets, not by averaging per-server percentiles. Windows with too few requests are left empty and labelled as insufficient data.
+Range queries are placed on a fixed grid. A timestamp with no sample becomes null, and the chart breaks the line there. A measured zero stays zero, so an idle uplink and a missing scrape stay different. Histogram percentiles are computed from merged buckets. Windows with too few requests are left empty and labelled as insufficient data. An average of per-server p95 values is a different statistic from the p95 of the combined traffic.
 
-A gap drawn as zero tells the operator the uplink went idle. An average of p95 values is not the p95 of the combined traffic.
-
-[Charts and verdicts](docs/engineering-case-study.md#3-charts-and-verdicts-that-refuse-to-fill-gaps) · [Series grid](examples/series-grid/) · [Latency and retransmits](docs/engineering-case-study.md#4-telling-the-truth-about-a-small-hosts-traffic-and-cpu)
+[Reliable metric processing and health evaluation](docs/engineering-case-study.md#3-reliable-metric-processing-and-health-evaluation) · [Series grid](examples/series-grid/) · [Accurate network and resource monitoring](docs/engineering-case-study.md#4-accurate-network-and-resource-monitoring)
 
 ### Evidence-based health insights
 
 Fourteen rules run about once a minute. Each query already covers a sustained window. A finding opens at a warn threshold and starts to clear only below a lower threshold. Five consecutive clear evaluations resolve it. A reading between the two thresholds resets that streak. Critical replaces warning. Warning does not replace critical while the finding is open.
 
-If the query fails, or the rule reports insufficient data, open findings stay open. Absence of data is not recovery. The overview does not say healthy while a key source is down. Restart findings subtract deployments of that application in the window, so a release is not reported as a crash loop. A resource jump after a deploy is filed as a time correlation, not a cause.
+If the query fails, or the rule reports insufficient data, open findings stay open. The overview does not say healthy while a key source is down. Restart findings subtract deployments of that application in the window, so a release is not reported as a crash loop. A resource jump after a deploy is filed as a time correlation. The finding text says the link is temporal.
 
 [Insight rules](docs/technical-challenges.md) · [Hysteresis example](examples/hysteresis/)
 
@@ -144,17 +142,15 @@ Coolify replaces container ids and often appends a timestamp to names. Metrics a
 
 ### Linux service reliability
 
-The API checks, before it serves, that Prometheus is not reachable off loopback. Listing local addresses uses netlink. The first unit file restricted address families to Unix sockets, IPv4, and IPv6. `systemd-analyze verify` passed. On first start the process exited, because the check could not list addresses.
+Before the API serves, it checks that Prometheus is not reachable off loopback. Listing local addresses uses netlink. The first unit file restricted address families to Unix sockets, IPv4, and IPv6. `systemd-analyze verify` passed, because that check does not start the process. On the first start the API exited: the address listing could not run. The unit was updated to allow netlink, and the exposure check stayed. Allowing netlink does not grant the Docker socket.
 
-The unit was corrected to allow netlink. The check stayed. Removing the check would have let a public Prometheus look like a successful start. Allowing netlink does not grant the Docker socket.
+After that change, the API listened on the tailnet address, rejected missing and invalid credentials, rejected TLS 1.2 and cleartext, and was not reachable on the public address. The notes record that API startup failure and the correction. They do not record downtime of the other workloads.
 
-After that change, the API listened on the tailnet address, rejected missing and invalid credentials, rejected TLS 1.2 and cleartext, and was not reachable on the public address.
-
-[Startup case study](docs/engineering-case-study.md#5-a-unit-file-that-failed-closed)
+[Diagnosing a systemd startup failure](docs/engineering-case-study.md#5-diagnosing-a-systemd-startup-failure)
 
 ## Additional screenshots
 
-Same development fixtures. The wide frame is an 840 dp layout, not a desktop web app. There is no web dashboard.
+The wide frame is an 840 dp layout. There is no web dashboard.
 
 ### Wide overview
 
@@ -162,7 +158,7 @@ Same development fixtures. The wide frame is an 840 dp layout, not a desktop web
   <img src="screenshots/tablet/overview.png" alt="Wide overview with resource cards and a data-source list. Coolify is shown as not configured." width="640">
 </a>
 
-Resource cards and the source list. An optional source that is not configured does not, by itself, change the verdict.
+The wide overview keeps the resource cards and adds the data-source list. Coolify is shown as not configured. An optional source in that state does not, by itself, change the verdict.
 
 ### Offline and insights
 
@@ -172,22 +168,21 @@ Resource cards and the source list. An optional source that is not configured do
   <a href="screenshots/phone/insights.png"><img src="screenshots/phone/insights.png" alt="Insight card for a synthetic memory warning, with the measurement, a labelled hypothesis, and a next step." width="220"></a>
 </p>
 
-Cached data stays on screen with its age. The insight card uses a synthetic finding, `shop-api`, not a production incident.
+When the phone is offline, the last overview stays on screen with its age and a retry action. The insight card shows an open memory warning with the measurement, a labelled hypothesis, and a suggested next step.
 
 ## Testing and reliability
 
-Notes from 6 November 2026 record a clean `go vet`, Go tests passing with the race detector (48 test functions in that run), a Prometheus rule test on the 2.45 engine, and 24 Android JVM tests. Roborazzi rendered the Compose screens, including offline, unreachable, revoked, and loading. The same notes record one install on a VPS: the netlink startup failure above, then a process that enforced TLS 1.3 and device authentication.
+The notes dated 6 November 2026 are a historical record. During this documentation review the three example packages were run again with `go test`, and they passed. The agent suite, the Prometheus rule test, and the Android suite were not re-run.
 
-The three example packages in this repository pass `go test`. The twelve Mermaid diagrams render.
+Those notes record a clean `go vet`, Go tests passing with the race detector (48 test functions in that run), a Prometheus rule test on the 2.45 engine, and 24 Android JVM tests. Roborazzi rendered the Compose screens, including offline, unreachable, revoked, and loading. The same notes record one install on a VPS: the netlink startup failure above, then an API process that enforced TLS 1.3 and device authentication. Counting `func Test` in the packages at the time of the write-up gave 53. The recorded run remains 48.
 
-Still open:
+On a development laptop, after 24 minutes with ten containers, the notes show the collector near 0.20% of one core and 20 MiB RSS, and the API near 0.04% and 19 MiB. Those figures are one session. A one-day measurement of agent CPU, memory, and Prometheus disk use was not recorded.
+
+Still open in that record:
 
 - No background push alerts.
 - No outage history for the time the phone is closed.
 - QR scanning, the hardware keystore, and the biometric prompt have not been checked on a physical phone.
-- A one-day measurement of agent CPU, memory, and Prometheus disk use was not recorded.
-
-On a development laptop, after 24 minutes with ten containers, the notes show the collector near 0.20% of one core and 20 MiB, and the API near 0.04% and 19 MiB. Those are one session, not a capacity plan.
 
 ## Technical documentation
 
