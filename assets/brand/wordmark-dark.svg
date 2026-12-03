@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="300" height="56" viewBox="0 0 300 56" role="img" aria-label="VPS Health">
+  <g transform="translate(0,4) scale(0.4444)">
+    <rect width="108" height="108" rx="18" fill="#151B23" stroke="#2A3340" stroke-width="3"/>
+    <path fill="#243044" d="M30,34h48a4,4 0,0 1,4 4v32a4,4 0,0 1,-4 4h-48a4,4 0,0 1,-4 -4v-32a4,4 0,0 1,4 -4z"/>
+    <path fill="none" stroke="#5EEAD4" stroke-width="4" stroke-linecap="round" stroke-linejoin="round" d="M32,56h12l5,-10l8,20l6,-14l4,4h9"/>
+  </g>
+  <text x="64" y="37" fill="#E6EDF3" font-family="Inter, Segoe UI, Helvetica, Arial, sans-serif" font-size="28" font-weight="650">VPS Health</text>
+</svg>

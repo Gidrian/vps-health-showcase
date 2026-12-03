@@ -1,0 +1,5 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="108" height="108" viewBox="0 0 108 108" role="img" aria-label="VPS Health">
+  <rect width="108" height="108" fill="#0D1117"/>
+  <path fill="#1F2A37" d="M30,34h48a4,4 0,0 1,4 4v32a4,4 0,0 1,-4 4h-48a4,4 0,0 1,-4 -4v-32a4,4 0,0 1,4 -4z"/>
+  <path fill="none" stroke="#5EEAD4" stroke-width="4" stroke-linecap="round" stroke-linejoin="round" d="M32,56h12l5,-10l8,20l6,-14l4,4h9"/>
+</svg>
